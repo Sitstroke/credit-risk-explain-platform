@@ -23,6 +23,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from astock import LAST_SOURCE, backtest_ma, compute_indicators, fetch_stock_data, stock_score  # noqa: E402
 from data_loader import TARGET, cn_name, get_feature_columns, load_data  # noqa: E402
 from explain import RiskExplainer  # noqa: E402
 from scorecard import ScorecardModel  # noqa: E402
@@ -31,7 +32,7 @@ from visualize import iv_bar_plotly, score_distribution_plotly, set_chinese_font
 set_chinese_font()
 st.set_page_config(page_title="风控决策解释平台", page_icon="🏦", layout="wide")
 
-PAGES = ["📊 数据概览", "🏦 评分卡构建", "🔍 全局解释", "🧑 单客户审批解释"]
+PAGES = ["📊 数据概览", "🏦 评分卡构建", "🔍 全局解释", "🧑 单客户审批解释", "📈 A 股量化分析"]
 
 
 # ------------------------------------------------------------------ 模型构建（缓存）
@@ -267,6 +268,135 @@ def manual_input_form() -> pd.Series:
     return pd.Series(data, name="手动输入客户")
 
 
+# ------------------------------------------------------------------ 页面 5（A 股）
+def kline_chart(ind: pd.DataFrame):
+    """K 线 + 均线图。"""
+    import plotly.graph_objects as go
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Candlestick(
+            x=ind["date"], open=ind["open"], high=ind["high"],
+            low=ind["low"], close=ind["close"], name="K线",
+        )
+    )
+    for ma, color in [("ma5", "#F39C12"), ("ma20", "#2980B9"), ("ma60", "#8E44AD")]:
+        if ma in ind.columns:
+            fig.add_trace(go.Scatter(x=ind["date"], y=ind[ma], name=ma.upper(), line=dict(width=1.2, color=color)))
+    fig.update_layout(
+        xaxis_rangeslider_visible=False, height=480,
+        margin=dict(l=10, r=10, t=30, b=10),
+    )
+    return fig
+
+
+def factor_bar(score: dict):
+    """个股因子得分条形图。"""
+    import plotly.graph_objects as go
+
+    names = list(score["factors"].keys())
+    vals = list(score["factors"].values())
+    fig = go.Figure(
+        go.Bar(x=vals, y=names, orientation="h", marker_color="#27AE60", text=vals, textposition="outside")
+    )
+    fig.update_layout(xaxis=dict(range=[0, 100]), height=300, margin=dict(l=10, r=10, t=20, b=10))
+    return fig
+
+
+def indicator_chart(ind: pd.DataFrame):
+    """RSI + MACD 子图。"""
+    from plotly.subplots import make_subplots
+
+    import plotly.graph_objects as go
+
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, row_heights=[0.4, 0.6],
+        vertical_spacing=0.06, subplot_titles=("RSI(14)", "MACD(12,26,9)"),
+    )
+    fig.add_trace(go.Scatter(x=ind["date"], y=ind["rsi14"], name="RSI14", line=dict(color="#8E44AD")), row=1, col=1)
+    fig.add_hline(y=70, line_dash="dot", line_color="red", row=1, col=1)
+    fig.add_hline(y=30, line_dash="dot", line_color="green", row=1, col=1)
+    fig.add_trace(go.Scatter(x=ind["date"], y=ind["macd_dif"], name="DIF", line=dict(color="#2980B9")), row=2, col=1)
+    fig.add_trace(go.Scatter(x=ind["date"], y=ind["macd_dea"], name="DEA", line=dict(color="#E67E22")), row=2, col=1)
+    colors = ["#E74C3C" if v >= 0 else "#2ECC71" for v in ind["macd_hist"]]
+    fig.add_trace(
+        go.Bar(x=ind["date"], y=ind["macd_hist"], name="MACD柱", marker_color=colors, opacity=0.55),
+        row=2, col=1,
+    )
+    fig.update_layout(height=520, margin=dict(l=10, r=10, t=40, b=10))
+    return fig
+
+
+def nav_chart(nav_df: pd.DataFrame):
+    """回测净值曲线对比。"""
+    import plotly.graph_objects as go
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=nav_df["date"], y=nav_df["策略"], name="双均线策略", line=dict(color="#E67E22", width=2)))
+    fig.add_trace(
+        go.Scatter(x=nav_df["date"], y=nav_df["买入持有"], name="买入持有", line=dict(color="#7F8C8D", width=2, dash="dash"))
+    )
+    fig.update_layout(height=400, yaxis_title="净值（初始 10 万）", margin=dict(l=10, r=10, t=30, b=10))
+    return fig
+
+
+def page_astock() -> None:
+    st.header("📈 A 股量化分析")
+    st.caption("数据源：akshare（新浪/东方财富，本地自动缓存）；离线时自动回退为模拟行情")
+
+    with st.sidebar.expander("A 股参数", expanded=True):
+        symbol = st.text_input("股票代码（600000 / sz000001）", "600000")
+        start = st.text_input("开始日期 YYYYMMDD", "20240101")
+        end = st.text_input("结束日期 YYYYMMDD", "20241231")
+        fast = st.slider("回测快线 MA", 3, 15, 5)
+        slow = st.slider("回测慢线 MA", 10, 60, 20)
+
+    if slow <= fast:
+        st.error("慢线 MA 必须大于快线 MA")
+        return
+
+    try:
+        df = fetch_stock_data(symbol, start, end)
+    except Exception as e:  # noqa: BLE001
+        st.error(f"数据拉取失败：{e}")
+        return
+
+    st.info(
+        f"数据来源：{LAST_SOURCE['source']} · 共 {len(df)} 个交易日"
+        f"（{df['date'].min().date()} ~ {df['date'].max().date()}）"
+    )
+
+    ind = compute_indicators(df)
+
+    st.subheader("K 线图（含均线）")
+    st.plotly_chart(kline_chart(ind), width="stretch")
+
+    st.subheader("个股多因子评分（0-100）")
+    score = stock_score(df)
+    c1, c2 = st.columns([1, 3])
+    c1.metric("综合评分", f"{score['total']} / 100")
+    c1.markdown(f"**评级：{score['rating']}**")
+    c2.plotly_chart(factor_bar(score), width="stretch")
+    st.caption("因子细节：" + "；".join(f"{k}={v}" for k, v in score["detail"].items()))
+
+    st.subheader("技术指标")
+    st.plotly_chart(indicator_chart(ind), width="stretch")
+
+    st.subheader("双均线策略回测")
+    bt = backtest_ma(df, fast, slow)
+    if "error" in bt:
+        st.warning(bt["error"])
+    else:
+        c1, c2 = st.columns([2, 1])
+        c1.plotly_chart(nav_chart(bt["nav_df"]), width="stretch")
+        with c2:
+            st.markdown(f"**策略交易次数：{bt['trades']}**")
+            st.dataframe(
+                pd.DataFrame({"双均线策略": bt["strategy"], "买入持有": bt["buy_hold"]}).T,
+                width="stretch",
+            )
+
+
 # ------------------------------------------------------------------ 主入口
 def main() -> None:
     st.sidebar.title("🏦 风控决策解释平台")
@@ -296,8 +426,10 @@ def main() -> None:
         page_scorecard()
     elif page == PAGES[2]:
         page_global()
-    else:
+    elif page == PAGES[3]:
         page_local()
+    else:
+        page_astock()
 
 
 if __name__ == "__main__":

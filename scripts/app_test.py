@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 from streamlit.testing.v1 import AppTest
 
-PAGES = ["📊 数据概览", "🏦 评分卡构建", "🔍 全局解释", "🧑 单客户审批解释"]
+PAGES = ["📊 数据概览", "🏦 评分卡构建", "🔍 全局解释", "🧑 单客户审批解释", "📈 A 股量化分析"]
 
 
 def main() -> None:
@@ -34,9 +34,12 @@ def main() -> None:
         if page == PAGES[3]:
             metrics = [m.label for m in at.metric]
             assert "预测违约概率" in metrics and "信用评分" in metrics, "缺少核心指标"
+        if page == PAGES[4]:
+            assert any("A 股量化分析" in str(x.value) for x in at.header), "缺少 A 股页面标题"
+            assert len(at.get("plotly_chart")) >= 2, "缺少 K 线/评分图"
         print(f"[OK] 页面渲染无异常: {page}")
 
-    print("\n✅ Streamlit 四个页面全部验证通过！")
+    print("\n✅ Streamlit 全部页面验证通过！")
 
 
 if __name__ == "__main__":

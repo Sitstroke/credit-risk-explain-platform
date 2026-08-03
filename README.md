@@ -17,6 +17,7 @@
 | 🏦 评分卡构建 | 分箱/WOE/IV 全流程、AUC/KS 指标、IV 排序、评分卡明细表、评分分布 |
 | 🔍 全局解释 | SHAP 变量重要性 bar 图、beeswarm 分布图 |
 | 🧑 单客户审批解释 | 输入/随机抽取客户 → 违约概率 + 信用评分 + 审批结论 + waterfall 图 + 分数分解 + 自然语言说明 |
+| 📈 A 股量化分析 | akshare 拉取真实 A 股行情 → K 线/均线/RSI/MACD → 个股多因子评分 → 双均线策略回测 |
 
 ---
 
@@ -51,19 +52,21 @@ streamlit run app.py
 
 ```
 credit-risk-explain-platform/
-├── app.py                    # Streamlit 主应用（四个页面）
+├── app.py                    # Streamlit 主应用（五个页面）
 ├── requirements.txt
 ├── README.md
 ├── data/
 │   ├── default of credit card clients.xls   # 原始 UCI 数据
-│   └── credit_card_clean.csv                # 清洗后的建模数据
+│   ├── credit_card_clean.csv                # 清洗后的建模数据
+│   └── astock_cache/                        # A 股行情缓存（自动生成）
 ├── scripts/
-│   └── prepare_data.py       # 数据清洗（含模拟数据兜底生成器）
-└── src/
-    ├── data_loader.py        # 数据加载、中文特征名
-    ├── scorecard.py          # 评分卡核心：分箱/WOE/IV/LR/评分刻度
-    ├── explain.py            # SHAP 解释器：SHAP 值 ⇄ 分数影响
-    └── visualize.py          # 中文字体、IV 图、评分分布图
+│   ├── prepare_data.py       # 数据清洗（含模拟数据兜底生成器）
+├── src/
+│   ├── data_loader.py        # 数据加载、中文特征名
+│   ├── scorecard.py          # 评分卡核心：分箱/WOE/IV/LR/评分刻度
+│   ├── explain.py            # SHAP 解释器：SHAP 值 ⇄ 分数影响
+│   ├── astock.py             # A 股模块：行情拉取/指标/多因子评分/回测
+│   └── visualize.py          # 中文字体、IV 图、评分分布图
 ```
 
 ---
@@ -91,6 +94,14 @@ credit-risk-explain-platform/
 ### 3. 演示审批规则（可在 `app.py` 中修改）
 - `score ≥ 650` → ✅ 通过；`550 ≤ score < 650` → ⚠️ 人工复核；`< 550` → ❌ 拒绝。
 
+### 4. A 股量化分析模块
+- **数据源**：akshare（新浪财经优先，东方财富备选），结果缓存到 `data/astock_cache/`；
+  在线数据源不可用时自动回退为模拟行情，保证任何环境可演示。
+- **技术指标**：MA5/10/20/60、RSI(14)、MACD(12,26,9)、年化波动率、量比。
+- **个股多因子评分**：动量 / 趋势 / 波动 / 量能 / 回撤 五因子加权（0-100 分 + 评级），
+  参考了评分卡“分档打分”的思想。
+- **双均线回测**：金叉买入/死叉卖出，输出收益、年化、夏普、最大回撤，并与买入持有对比。
+
 ---
 
 ## 📊 模型效果（默认参数）
@@ -107,11 +118,12 @@ credit-risk-explain-platform/
 
 ## 💡 扩展方向（把它变成你的作品）
 
-1. **接入中国数据**：用 `akshare` / `tushare` 替换数据源，做 A 股或银行零售信贷场景。
+1. **接入更多中国数据**：用 `tushare`（需 token）补充财报、北向资金、龙虎榜等数据。
 2. **可解释性升级**：加入 LIME 对比、反事实解释（counterfactual）。
-3. **自动化报告**：一键导出 PDF/HTML 版「客户审批说明」。
+3. **自动化报告**：一键导出 PDF/HTML 版「客户审批说明」与「个股分析报告」。
 4. **上线部署**：Streamlit 部署到云端（Streamlit Community Cloud / 内网服务器）。
 5. **模型对比**：加入 XGBoost/LightGBM，用 SHAP 对比线性与树模型的解释差异。
+6. **策略扩展**：把双均线回测升级为多策略对比（动量/网格/止损），加参数寻优。
 
 ---
 
