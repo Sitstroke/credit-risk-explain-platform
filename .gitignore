@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Streamlit / 本地缓存
+.streamlit/
+data/astock_cache/
+data/uci_credit.zip
+
+# 系统文件
+.DS_Store
+Thumbs.db
