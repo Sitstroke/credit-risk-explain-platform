@@ -16,8 +16,8 @@ def test_default_policy_matches_legacy_scores():
     assert policy.decide(float(scale.pd_from_score(649.99))).level == "review"
     assert policy.decide(float(scale.pd_from_score(550.01))).level == "review"
     assert policy.decide(float(scale.pd_from_score(549.99))).level == "reject"
-    assert policy.decide(0.0).label.startswith("✅")
-    assert policy.decide(1.0).label.startswith("❌")
+    assert policy.decide(0.0).label == "通过（自动批准）"
+    assert policy.decide(1.0).label == "拒绝"
 
 
 def test_scale_change_keeps_pd_thresholds():

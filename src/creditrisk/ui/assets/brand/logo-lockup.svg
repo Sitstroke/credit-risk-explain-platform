@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="228" height="40" viewBox="0 0 228 40" role="img" aria-label="风控决策解释平台">
+  <rect width="32" height="32" y="4" rx="8" fill="#0071e3"/>
+  <rect x="8" y="22" width="4" height="7" rx="2" fill="#ffffff"/>
+  <rect x="14" y="18" width="4" height="11" rx="2" fill="#ffffff"/>
+  <rect x="20" y="14" width="4" height="15" rx="2" fill="#ffffff"/>
+  <circle cx="22" cy="11.5" r="1.8" fill="#9bd0ff"/>
+  <text x="42" y="25" font-family="'SF Pro Text','PingFang SC','Microsoft YaHei',sans-serif" font-size="14" font-weight="600" fill="#1d1d1f">风控决策解释平台</text>
+</svg>

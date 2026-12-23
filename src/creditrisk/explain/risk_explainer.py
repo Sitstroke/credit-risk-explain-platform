@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import functools
+import threading
 import warnings
 from dataclasses import dataclass
 
@@ -17,6 +19,30 @@ from scipy.special import expit
 
 from ..data.schema import cn_name
 from ..scorecard.model import ScorecardModel
+
+# pyplot 的当前图形栈是进程级全局状态；Streamlit 多会话并发渲染时需要串行化
+_MPL_LOCK = threading.RLock()
+
+
+def _mpl_locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _MPL_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@dataclass(frozen=True)
+class Reason:
+    """单条解释原因（供界面卡片与文本共用）。"""
+
+    feature: str
+    name: str
+    display: str
+    bin_label: str
+    impact: float
+    direction: str  # favorable | risk | neutral
 
 
 @dataclass
@@ -139,6 +165,7 @@ class RiskExplainer:
         return self.scorecard.bin_specs[feature].describe(value)
 
     # ------------------------------------------------------------------ 全局图
+    @_mpl_locked
     def plot_global_bar_from_values(self, sv: np.ndarray, figsize: tuple[float, float] = (9, 6)):
         """全局变量重要性 bar 图（基于 |SHAP| 均值）。"""
         import matplotlib.pyplot as plt
@@ -153,10 +180,14 @@ class RiskExplainer:
         labels = [self.feature_names_cn[i] for i in order][::-1]
         vals = mean_abs[order][::-1]
         fig, ax = plt.subplots(figsize=figsize)
-        ax.barh(labels, vals, color="#4C72B0")
-        ax.set_title("全局变量重要性（平均 |SHAP|）", fontsize=13)
+        ax.barh(labels, vals, color="#0071e3", height=0.58)
+        ax.set_title("全局变量重要性（平均 |SHAP|）", fontsize=13, fontweight=600)
         ax.set_xlabel("平均 |SHAP 值|（对 ln(odds) 的影响）")
-        ax.grid(axis="x", alpha=0.3)
+        ax.grid(axis="x", alpha=0.35)
+        ax.grid(axis="y", visible=False)
+        for spine in ("top", "right", "left"):
+            ax.spines[spine].set_visible(False)
+        ax.tick_params(axis="y", length=0)
         fig.tight_layout()
         return fig
 
@@ -164,6 +195,7 @@ class RiskExplainer:
         """全局变量重要性 bar 图（直接传入样本）。"""
         return self.plot_global_bar_from_values(self.shap_values(X), figsize=figsize)
 
+    @_mpl_locked
     def plot_beeswarm_from_values(self, sv: np.ndarray, X_woe: pd.DataFrame, figsize=(9, 7)):
         """beeswarm 图：每个特征对预测的影响方向与分布。"""
         import matplotlib.pyplot as plt
@@ -172,17 +204,21 @@ class RiskExplainer:
 
         set_chinese_font()
 
+        from matplotlib.colors import LinearSegmentedColormap
+
         values = np.asarray(sv, dtype=float)
+        cmap = LinearSegmentedColormap.from_list("cr_risk", ["#0071e3", "#d9d9de", "#ff375f"])
         plt.figure(figsize=figsize)
         shap.summary_plot(
             values,
             X_woe,
             feature_names=self.feature_names_cn,
             max_display=self.max_display,
+            cmap=cmap,
             show=False,
         )
         ax = plt.gca()
-        ax.set_title("SHAP 值分布（红=高值，蓝=低值）", fontsize=13)
+        ax.set_title("SHAP 值分布（红=高值，蓝=低值）", fontsize=13, fontweight=600)
         fig = plt.gcf()
         fig.tight_layout()
         return fig
@@ -194,6 +230,7 @@ class RiskExplainer:
         return self.plot_beeswarm_from_values(sv, X_woe, figsize=figsize)
 
     # ------------------------------------------------------------------ 局部解释
+    @_mpl_locked
     def plot_waterfall(self, explanation: shap.Explanation, figsize=(10, 7)):
         """单个客户的 waterfall 图（SHAP 基准 -> 最终 ln(odds)）。"""
         import matplotlib.pyplot as plt
@@ -227,6 +264,41 @@ class RiskExplainer:
         df = pd.DataFrame(rows)
         return df.sort_values("分数影响", key=lambda s: s.abs(), ascending=False).reset_index(drop=True)
 
+    def reason_items(
+        self,
+        explanation: shap.Explanation,
+        raw_row: pd.Series,
+        top_k: int | None = 3,
+    ) -> list[Reason]:
+        """结构化的原因列表，按 |分数影响| 降序（top_k=None 表示全部）。"""
+        shap_vals = np.asarray(explanation.values, dtype=float)
+        impacts = -self.factor * shap_vals
+        order = np.argsort(-np.abs(impacts), kind="mergesort")
+        if top_k is not None:
+            order = order[: min(int(top_k), len(self.features))]
+        items: list[Reason] = []
+        for i in order:
+            feat = self.features[i]
+            impact = float(impacts[i])
+            display, label = self.describe(feat, raw_row[feat])
+            if impact > 1e-9:
+                direction = "favorable"
+            elif impact < -1e-9:
+                direction = "risk"
+            else:
+                direction = "neutral"
+            items.append(
+                Reason(
+                    feature=feat,
+                    name=cn_name(feat),
+                    display=display,
+                    bin_label=label,
+                    impact=impact,
+                    direction=direction,
+                )
+            )
+        return items
+
     def reason_text(
         self,
         explanation: shap.Explanation,
@@ -236,27 +308,20 @@ class RiskExplainer:
         top_k: int = 3,
     ) -> list[str]:
         """面向业务人员的自然语言说明（按 |分数影响| 取前 top_k 个）。"""
-        shap_vals = np.asarray(explanation.values, dtype=float)
-        impacts = -self.factor * shap_vals
-        k = min(int(top_k), len(self.features))
-        order = np.argsort(-np.abs(impacts), kind="mergesort")[:k]
         lines = [
             f"该客户预测违约概率为 {proba:.2%}，信用评分 {score:.0f} 分"
             f"（基准分 {self.base_score:.0f} 分）。"
         ]
-        for i in order:
-            feat = self.features[i]
-            impact = float(impacts[i])
-            display, label = self.describe(feat, raw_row[feat])
+        for reason in self.reason_items(explanation, raw_row, top_k=top_k):
             detail = (
-                f"{cn_name(feat)}（{display}）"
-                if display == label
-                else f"{cn_name(feat)}（{display}，{label}）"
+                f"{reason.name}（{reason.display}）"
+                if reason.display == reason.bin_label
+                else f"{reason.name}（{reason.display}，{reason.bin_label}）"
             )
-            if impact > 1e-9:
-                lines.append(f"· {detail}推高评分 {impact:.1f} 分，是【有利】因素。")
-            elif impact < -1e-9:
-                lines.append(f"· {detail}拉低评分 {abs(impact):.1f} 分，是【风险】因素。")
+            if reason.direction == "favorable":
+                lines.append(f"· {detail}推高评分 {reason.impact:.1f} 分，是【有利】因素。")
+            elif reason.direction == "risk":
+                lines.append(f"· {detail}拉低评分 {abs(reason.impact):.1f} 分，是【风险】因素。")
             else:
                 lines.append(f"· {detail}对评分无影响（0.0 分）。")
         return lines

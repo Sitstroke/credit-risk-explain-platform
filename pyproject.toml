@@ -29,6 +29,16 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+creditrisk = [
+    "ui/*.css",
+    "ui/assets/CREDITS.md",
+    "ui/assets/brand/*",
+    "ui/assets/hero/*.svg",
+    "ui/assets/icons/*.svg",
+    "ui/assets/textures/*.png",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

@@ -49,6 +49,26 @@ def test_reason_table_sorted(pipeline, raw_df):
     assert {"特征", "原始值", "分箱", "SHAP值", "分数影响"} <= set(table.columns)
 
 
+def test_reason_items_structure_and_order(pipeline, raw_df):
+    from creditrisk.explain.risk_explainer import Reason
+
+    row = raw_df[list(FEATURE_COLUMNS)].iloc[3]
+    expl = pipeline.explainer.explain(row.to_frame().T)
+    items = pipeline.explainer.reason_items(expl.explanations[0], row, top_k=4)
+    assert len(items) == min(4, len(pipeline.model.selected_features))
+    assert all(isinstance(item, Reason) for item in items)
+    assert np.all(np.diff([abs(i.impact) for i in items]) <= 1e-12)
+    for item in items:
+        if item.impact > 1e-9:
+            assert item.direction == "favorable"
+        elif item.impact < -1e-9:
+            assert item.direction == "risk"
+        else:
+            assert item.direction == "neutral"
+    all_items = pipeline.explainer.reason_items(expl.explanations[0], row, top_k=None)
+    assert len(all_items) == len(pipeline.model.selected_features)
+
+
 def test_reason_text(pipeline, raw_df):
     row = raw_df[list(FEATURE_COLUMNS)].iloc[1]
     expl = pipeline.explainer.explain(row.to_frame().T)

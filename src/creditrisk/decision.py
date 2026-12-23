@@ -60,10 +60,10 @@ class DecisionPolicy:
         """proba 为预测违约概率。"""
         p = float(proba)
         if p <= self.pass_pd:
-            return Decision(label="✅ 通过（自动批准）", level="pass")
+            return Decision(label="通过（自动批准）", level="pass")
         if p <= self.review_pd:
-            return Decision(label="⚠️ 人工复核", level="review")
-        return Decision(label="❌ 拒绝", level="reject")
+            return Decision(label="人工复核", level="review")
+        return Decision(label="拒绝", level="reject")
 
     def score_thresholds(self, scale: ScoreScale) -> ScoreThresholds:
         """把 PD 阈值换算到给定评分刻度，用于界面展示。"""
