@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""端到端冒烟测试：训练评分卡 -> SHAP 全局/局部解释 -> 生成示例图。"""
+"""端到端冒烟测试：训练评分卡 → 样本外评估 → SHAP 全局/局部解释 → 输出示例图。
+
+输出写入 artifacts/（不覆盖受版本控制的文件），不访问网络。
+"""
 from __future__ import annotations
 
 import sys
@@ -7,73 +10,67 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
-from data_loader import TARGET, get_feature_columns, load_data  # noqa: E402
-from explain import RiskExplainer  # noqa: E402
-from scorecard import ScorecardModel  # noqa: E402
-from visualize import set_chinese_font  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
 
-set_chinese_font()
+from creditrisk.config import ARTIFACTS_DIR  # noqa: E402
+from creditrisk.data.loader import load_dataset  # noqa: E402
+from creditrisk.data.schema import FEATURE_COLUMNS  # noqa: E402
+from creditrisk.training import fit_pipeline  # noqa: E402
+from creditrisk.viz.fonts import set_chinese_font  # noqa: E402
 
 
-def main() -> None:
+def main() -> int:
+    set_chinese_font()
     t0 = time.time()
-    df = load_data()
-    X = df[get_feature_columns()]
-    y = df[TARGET]
+    dataset = load_dataset()
+    bundle = fit_pipeline(
+        dataset.df, data_sha256=dataset.meta.sha256_csv if dataset.meta else None
+    )
+    print(f"[1] 流水线完成，耗时 {time.time() - t0:.2f}s；切分：{bundle.report.split_sizes}")
+    for name in ("train", "validation", "test"):
+        m = getattr(bundle.report, name)
+        print(f"    {name}: AUC={m.auc:.4f} KS={m.ks:.4f} Brier={m.brier:.4f}")
 
-    # 1) 训练评分卡
-    sc = ScorecardModel(n_bins=6, min_iv=0.02).fit(X, y)
-    print(f"[1] 评分卡训练完成，耗时 {time.time() - t0:.2f}s")
-    print(f"    指标: {sc.train_metrics_}")
-    print(f"    入选特征({len(sc.selected_features)}): {sc.selected_features}")
-    print(f"    factor={sc.factor:.4f} offset={sc.offset:.4f} 基准分={sc.get_base_score():.2f}")
+    ARTIFACTS_DIR.mkdir(exist_ok=True)
+    model, explainer = bundle.model, bundle.explainer
 
-    # 2) 评分卡明细表
-    table = sc.get_scorecard_table()
-    print(f"[2] 评分卡明细表共 {len(table)} 行，前 8 行：")
-    print(table.head(8).to_string(index=False))
+    X = dataset.df.loc[:, list(FEATURE_COLUMNS)]
+    sample = X.sample(min(2000, len(X)), random_state=42)
+    sv = explainer.shap_values(sample)
+    fig = explainer.plot_global_bar_from_values(sv)
+    fig.savefig(ARTIFACTS_DIR / "shap_bar.png", dpi=100)
+    plt.close(fig)
+    print(f"[2] 全局 bar 图 -> {ARTIFACTS_DIR / 'shap_bar.png'}")
 
-    # 3) SHAP 解释器
-    expl = RiskExplainer(sc, X)
-    print(f"[3] SHAP 解释器就绪，基准分={expl.base_score:.2f}")
+    X_woe = model.transform_to_woe(sample)
+    fig2 = explainer.plot_beeswarm_from_values(sv, X_woe)
+    fig2.savefig(ARTIFACTS_DIR / "shap_beeswarm.png", dpi=100)
+    plt.close(fig2)
+    print(f"[3] 全局 beeswarm 图 -> {ARTIFACTS_DIR / 'shap_beeswarm.png'}")
 
-    # 4) 全局图
-    X_s = X.sample(5000, random_state=1)
-    fig = expl.global_bar_plot(X_s)
-    fig.savefig(ROOT / "assets" / "shap_bar.png", dpi=100)
-    print("[4] 已保存全局 bar 图 -> assets/shap_bar.png")
+    row = dataset.df.iloc[0][list(FEATURE_COLUMNS)]
+    expl = explainer.explain(row.to_frame().T)
+    proba, score = float(expl.proba[0]), float(expl.score[0])
+    fig3 = explainer.plot_waterfall(expl.explanations[0])
+    fig3.savefig(ARTIFACTS_DIR / "waterfall_example.png", dpi=100)
+    plt.close(fig3)
+    print(f"[4] 样本0 违约概率={proba:.4f} 信用评分={score:.2f}")
 
-    fig2 = expl.global_beeswarm(X_s.sample(3000, random_state=1))
-    fig2.savefig(ROOT / "assets" / "shap_beeswarm.png", dpi=100)
-    print("    已保存 beeswarm 图 -> assets/shap_beeswarm.png")
-
-    # 5) 单客户局部解释
-    row = df.iloc[0]
-    proba = float(sc.predict_proba(row.to_frame().T)[0])
-    score = float(sc.predict_score(row.to_frame().T)[0])
-    print(f"[5] 样本0: 违约概率={proba:.4f} 信用评分={score:.2f}")
-
-    fig3 = expl.local_waterfall(row)
-    fig3.savefig(ROOT / "assets" / "waterfall_example.png", dpi=100)
-    print("    已保存 waterfall 图 -> assets/waterfall_example.png")
-
-    brk = expl.local_score_breakdown(row)
-    print("    分数分解（前 5）：")
-    print(brk.head(5).to_string(index=False))
-
-    print("    自然语言说明：")
-    for line in expl.local_text(row, proba, score):
+    print("[5] 分数分解（前 5）：")
+    print(explainer.reason_table(expl.explanations[0], row).head(5).to_string(index=False))
+    print("[6] 自然语言说明：")
+    for line in explainer.reason_text(expl.explanations[0], row, proba, score):
         print("    " + line)
 
-    # 6) 全量评分分布
-    scores = sc.predict_score(X)
-    print(f"[6] 全量评分范围: {scores.min():.1f} ~ {scores.max():.1f}")
-
-    print("\n✅ 端到端验证通过，全部 OK！")
+    scores = model.predict_score(X)
+    print(f"[7] 全量评分范围: {scores.min():.1f} ~ {scores.max():.1f}")
+    print("端到端验证通过。")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

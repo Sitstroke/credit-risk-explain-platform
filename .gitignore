@@ -11,6 +11,11 @@ env/
 data/astock_cache/
 data/uci_credit.zip
 
+# 生成物（示例图、测试缓存）
+artifacts/
+.pytest_cache/
+.ruff_cache/
+
 # 系统文件
 .DS_Store
 Thumbs.db
